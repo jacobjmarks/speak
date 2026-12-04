@@ -62,6 +62,24 @@ class ConfigTest(unittest.TestCase):
 
         self.assertEqual(settings, config.load_settings())
 
+    def test_unparseable_settings_are_backed_up_before_defaults_overwrite_them(self):
+        self.settings_file.write_text('{"hotkey": "ctrl+space"', encoding="utf-8")
+
+        config.save_settings(config.load_settings())
+
+        backup = self.settings_file.with_name("settings.json.bak")
+        self.assertEqual('{"hotkey": "ctrl+space"', backup.read_text(encoding="utf-8"))
+        self.assertEqual(config.DEFAULTS, config.load_settings())
+
+    def test_failed_save_keeps_previous_settings_file(self):
+        config.save_settings({**config.DEFAULTS, "hotkey": "ctrl+space"})
+
+        with patch("speak.config.os.replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                config.save_settings({**config.DEFAULTS, "hotkey": "f9"})
+
+        self.assertEqual("ctrl+space", config.load_settings()["hotkey"])
+
     def test_old_advanced_switch_opens_every_more_options_section_once(self):
         for stored, expected in (({"advanced_settings": True}, list(config.ADVANCED_SECTIONS)),
                                  ({"advanced_settings": False}, []),

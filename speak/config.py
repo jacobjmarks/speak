@@ -1,5 +1,7 @@
 """Paths, defaults, model catalogs, and settings persistence."""
 import json
+import os
+import shutil
 
 from .platform_utils import TRAY_NAME, app_data_dir
 
@@ -33,7 +35,7 @@ DEFAULTS = {
     "audio_dim_enabled": False,
     "audio_dim_percent": 20,
     "expanded_sections": [],  # settings sections whose "More options" are open (ADVANCED_SECTIONS ids)
-    "onboarding_done": False,  # first-run setup finished or skipped; existing installs count as done
+    "onboarding_done": False,  # first-run setup finished or skipped
     "mic_device": None,  # device name; None = system default
     "overlay_enabled": True,
     "overlay_position": "cursor",
@@ -145,12 +147,22 @@ TIDY_NOT_USED = "Not used with Off or Quick"
 ADVANCED_SECTIONS = ("typing",)
 
 
+def _back_up_unreadable_settings() -> None:
+    try:
+        shutil.copyfile(SETTINGS_FILE, SETTINGS_FILE.with_name(SETTINGS_FILE.name + ".bak"))
+    except OSError:
+        pass
+
+
 def load_settings() -> dict:
     try:
         stored = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except OSError:
         stored = {}
-    if not isinstance(stored, dict):  # valid JSON but not an object (e.g. [] or null)
+    except json.JSONDecodeError:
+        stored = None
+    if not isinstance(stored, dict):  # unparseable, or valid JSON but not an object (e.g. [] or null)
+        _back_up_unreadable_settings()  # defaults are saved over it next, so keep the original
         stored = {}
     settings = {**DEFAULTS, **stored}
     if stored and "tidy" not in stored:  # pre-tidy settings used cleanup_enabled + cleanup_mode
@@ -199,4 +211,6 @@ def load_settings() -> dict:
 
 def save_settings(settings: dict) -> None:
     APP_DIR.mkdir(parents=True, exist_ok=True)
-    SETTINGS_FILE.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    temp = SETTINGS_FILE.with_name(SETTINGS_FILE.name + ".tmp")
+    temp.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    os.replace(temp, SETTINGS_FILE)  # replace, not rewrite: a crash mid-write can't leave a truncated file
