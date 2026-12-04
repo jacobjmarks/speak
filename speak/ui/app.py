@@ -33,7 +33,8 @@ class SpeakApp(QObject):
     def __init__(self, app: QApplication, background: bool):
         super().__init__()
         self.app = app
-        self.settings = config.load_settings()
+        self.settings, settings_problem = config.read_settings()
+        self._save_blocked = settings_problem == config.UNREADABLE  # saving would overwrite the real file with defaults
         self.bridge = Bridge()
         self.dictation = Dictation(self.settings, self.bridge)
         level = lambda: self.dictation.level  # noqa: E731
@@ -100,6 +101,7 @@ class SpeakApp(QObject):
             app.applicationStateChanged.connect(self._on_app_state)
 
         self._apply_theme()
+        self._report_settings_problem(settings_problem)
         setup_needed = bool(permissions.missing())
         onboarding_needed = not self.settings["onboarding_done"]
         if setup_needed:
@@ -119,14 +121,34 @@ class SpeakApp(QObject):
         self._update_timer = QTimer(self, interval=24 * 3600 * 1000, timeout=self._check_updates)
         self._update_timer.start()
         QTimer.singleShot(5000, self._check_updates)
-        if not (background and self.tray) or setup_needed or onboarding_needed:
+        if not (background and self.tray) or setup_needed or onboarding_needed or settings_problem:
             w.show()
 
     # ----- settings -----
 
+    def _report_settings_problem(self, problem: str | None):
+        if problem == config.UNREADABLE:
+            self.window.notify("settings", "Speak couldn't read your saved settings, so it's using the defaults for now. "
+                               "Your changes won't be saved. Restart Speak to try again.", "error", "Restart")
+        elif problem == config.DAMAGED:
+            self.window.notify("settings", "Your saved settings were damaged, so Speak started with the defaults. "
+                               "A copy was kept as settings.json.bak in Speak's data folder.", "error")
+
+    def _save_settings(self):
+        if self._save_blocked:
+            return
+        try:
+            config.save_settings(self.settings)
+        except OSError:
+            log.exception("Couldn't save settings")
+            self.window.notify("settings-save", "Speak couldn't save your settings. "
+                               "Your changes will be lost when Speak closes.", "error")
+        else:
+            self.window.clear_notice("settings-save")
+
     def _update(self, changes: dict):
         self.settings.update(changes)
-        config.save_settings(self.settings)
+        self._save_settings()
         self.dictation.settings_changed()
         if "theme" in changes:
             self._apply_theme()
@@ -205,7 +227,7 @@ class SpeakApp(QObject):
             self._on_update_clicked()
         elif key == "permissions":
             self._start_setup()
-        elif key == "restart":
+        elif key in ("restart", "settings"):
             self._relaunch()
 
     def _download(self):

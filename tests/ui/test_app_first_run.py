@@ -23,11 +23,13 @@ class FirstRunAppTest(QtTestCase):
     """On first run the app opens onboarding instead of the dictation page, keeps the global hotkey quiet while it
     shows, saves every choice, runs the speed test on a worker thread, and leaves setup on Finish or Skip."""
 
-    def make_app(self, **settings):
+    def make_app(self, raw_settings=None, **settings):
         scratch = Path(tempfile.mkdtemp(prefix="speak-onboarding-"))
         self.addCleanup(lambda: __import__("shutil").rmtree(scratch, ignore_errors=True))
         self.settings_file = scratch / "settings.json"
-        if settings:
+        if raw_settings is not None:
+            self.settings_file.write_text(raw_settings)
+        elif settings:
             self.settings_file.write_text(json.dumps(settings))
         patches = [patch.object(config, "SETTINGS_FILE", self.settings_file),
                    patch.object(config, "HISTORY_FILE", scratch / "history.sqlite3"),
@@ -79,6 +81,43 @@ class FirstRunAppTest(QtTestCase):
 
         self.assertIsNot(app.window.screens.currentWidget(), self.page)
         self.assertFalse(app._onboarding)
+
+    def test_settings_that_cannot_be_read_skip_setup_report_it_and_are_never_overwritten(self):
+        with patch("speak.config._read_settings_file", side_effect=PermissionError("locked")), \
+                patch("speak.config.time.sleep"):
+            app = self.make_app(hotkey="f9", onboarding_done=True)
+        before = self.settings_file.read_text()
+
+        app._update({"theme": "Dark"})
+
+        self.assertFalse(app._onboarding)
+        self.assertTrue(app.window.isVisible())
+        self.assertEqual("settings", app.window.banner._shown)
+        self.assertIn("couldn't read", app.window.banner._text.text())
+        self.assertEqual(before, self.settings_file.read_text())
+        self.assertEqual("Dark", app.settings["theme"])
+        with patch("speak.ui.app.platform_utils.relaunch") as relaunch, patch.object(app, "quit"):
+            app._on_notice_action("settings")
+        relaunch.assert_called_once()
+
+    def test_damaged_settings_skip_setup_and_say_where_the_copy_is(self):
+        app = self.make_app(raw_settings="{")
+
+        self.assertFalse(app._onboarding)
+        self.assertEqual("settings", app.window.banner._shown)
+        self.assertIn("settings.json.bak", app.window.banner._text.text())
+        self.assertEqual("{", self.settings_file.with_name("settings.json.bak").read_text())
+
+    def test_a_save_that_fails_is_reported_until_one_succeeds(self):
+        app = self.make_app(onboarding_done=True)
+
+        with patch("speak.ui.app.config.save_settings", side_effect=OSError("locked")):
+            app._update({"theme": "Dark"})
+        self.assertEqual("settings-save", app.window.banner._shown)
+
+        app._update({"theme": "Light"})
+        self.assertIsNone(app.window.banner._shown)
+        self.assertEqual("Light", self.saved()["theme"])
 
     def test_choices_are_saved_restyle_the_app_and_finish_returns_to_it(self):
         app = self.make_app()

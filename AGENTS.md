@@ -6,7 +6,7 @@ Speak is a local desktop dictation app. A global hotkey (hold or tap) records th
 
 | Module | Owns |
 |---|---|
-| `config.py` | App paths, `DEFAULTS` settings, model catalogs (`ASR_MODELS`, `CLEANUP_MODELS`), option labels, `load_settings`/`save_settings` |
+| `config.py` | App paths, `DEFAULTS` settings, model catalogs (`ASR_MODELS`, `CLEANUP_MODELS`), option labels, `read_settings` (retries a failing read; reports `UNREADABLE`/`DAMAGED`) / `load_settings`/`save_settings` (atomic, retried) |
 | `permissions.py` | macOS privacy permissions (Microphone, Input Monitoring, Accessibility): check, request, open Settings |
 | `platform_utils.py` | OS branching: app data dir, exe suffix, bundle root, hidden-subprocess flags, paste shortcut, open folder, launch at login |
 | `runtimes.py` | `ManagedServer` subprocess lifecycle; `AsrServer`, `CleanupServer`; cleanup model download |

@@ -1,7 +1,7 @@
 """Paths, defaults, model catalogs, and settings persistence."""
 import json
 import os
-import shutil
+import time
 
 from .platform_utils import TRAY_NAME, app_data_dir
 
@@ -147,23 +147,60 @@ TIDY_NOT_USED = "Not used with Off or Quick"
 ADVANCED_SECTIONS = ("typing",)
 
 
-def _back_up_unreadable_settings() -> None:
+READ_RETRY_DELAYS = (0.1, 0.2, 0.4, 0.8)  # seconds; locks from antivirus/indexers at login clear quickly
+SAVE_RETRY_DELAYS = (0.05, 0.1, 0.2)
+UNREADABLE, DAMAGED = "unreadable", "damaged"  # problems `read_settings` reports
+
+
+def _retry(action, delays):
+    for delay in delays:
+        try:
+            return action()
+        except OSError:
+            time.sleep(delay)
+    return action()
+
+
+def _read_settings_file() -> str | None:
     try:
-        shutil.copyfile(SETTINGS_FILE, SETTINGS_FILE.with_name(SETTINGS_FILE.name + ".bak"))
+        return SETTINGS_FILE.read_text(encoding="utf-8")
+    except FileNotFoundError:  # first run, not an error
+        return None
+
+
+def read_settings() -> tuple[dict, str | None]:
+    """Settings plus the problem that made them defaults: `UNREADABLE` (a read still failing after retries; the
+    file is untouched and must not be saved over), `DAMAGED` (not a JSON object; kept as settings.json.bak), or
+    None. With a problem the user is not new, so setup is skipped."""
+    problem = None
+    try:
+        text = _retry(_read_settings_file, READ_RETRY_DELAYS)
     except OSError:
-        pass
+        stored, problem = {}, UNREADABLE
+    else:
+        stored = {}
+        if text is not None:
+            try:
+                stored = json.loads(text)
+            except json.JSONDecodeError:
+                stored = None
+            if not isinstance(stored, dict):  # unparseable, or valid JSON but not an object (e.g. [] or null)
+                try:
+                    SETTINGS_FILE.with_name(SETTINGS_FILE.name + ".bak").write_text(text, encoding="utf-8")
+                except OSError:
+                    pass
+                stored, problem = {}, DAMAGED
+    settings = _normalize(stored)
+    if problem:
+        settings["onboarding_done"] = True
+    return settings, problem
 
 
 def load_settings() -> dict:
-    try:
-        stored = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-    except OSError:
-        stored = {}
-    except json.JSONDecodeError:
-        stored = None
-    if not isinstance(stored, dict):  # unparseable, or valid JSON but not an object (e.g. [] or null)
-        _back_up_unreadable_settings()  # defaults are saved over it next, so keep the original
-        stored = {}
+    return read_settings()[0]
+
+
+def _normalize(stored: dict) -> dict:
     settings = {**DEFAULTS, **stored}
     if stored and "tidy" not in stored:  # pre-tidy settings used cleanup_enabled + cleanup_mode
         settings["tidy"] = "auto" if stored.get("cleanup_enabled", True) else "off"
@@ -210,7 +247,10 @@ def load_settings() -> dict:
 
 
 def save_settings(settings: dict) -> None:
-    APP_DIR.mkdir(parents=True, exist_ok=True)
-    temp = SETTINGS_FILE.with_name(SETTINGS_FILE.name + ".tmp")
-    temp.write_text(json.dumps(settings, indent=2), encoding="utf-8")
-    os.replace(temp, SETTINGS_FILE)  # replace, not rewrite: a crash mid-write can't leave a truncated file
+    """Raises OSError if the file still can't be written after retries."""
+    def write():
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        temp = SETTINGS_FILE.with_name(SETTINGS_FILE.name + ".tmp")
+        temp.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+        os.replace(temp, SETTINGS_FILE)  # replace, not rewrite: a crash mid-write can't leave a truncated file
+    _retry(write, SAVE_RETRY_DELAYS)

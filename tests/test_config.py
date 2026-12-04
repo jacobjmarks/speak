@@ -53,28 +53,71 @@ class ConfigTest(unittest.TestCase):
         self.settings_file.write_text('{"onboarding_done": true}', encoding="utf-8")
         self.assertTrue(config.load_settings()["onboarding_done"])
 
-    def test_invalid_json_falls_back_to_defaults_and_save_round_trips(self):
+    def test_invalid_json_falls_back_to_defaults_skips_setup_and_save_round_trips(self):
         self.settings_file.write_text("{", encoding="utf-8")
-        self.assertEqual(config.DEFAULTS, config.load_settings())
+        settings, problem = config.read_settings()
+        self.assertEqual({**config.DEFAULTS, "onboarding_done": True}, settings)
+        self.assertEqual(config.DAMAGED, problem)
 
         settings = {**config.DEFAULTS, "hotkey": "ctrl+space"}
         config.save_settings(settings)
 
-        self.assertEqual(settings, config.load_settings())
+        self.assertEqual((settings, None), config.read_settings())
 
-    def test_unparseable_settings_are_backed_up_before_defaults_overwrite_them(self):
+    def test_damaged_settings_are_kept_as_a_backup(self):
         self.settings_file.write_text('{"hotkey": "ctrl+space"', encoding="utf-8")
 
         config.save_settings(config.load_settings())
 
         backup = self.settings_file.with_name("settings.json.bak")
         self.assertEqual('{"hotkey": "ctrl+space"', backup.read_text(encoding="utf-8"))
-        self.assertEqual(config.DEFAULTS, config.load_settings())
 
-    def test_failed_save_keeps_previous_settings_file(self):
+    def test_a_read_that_fails_then_recovers_returns_the_real_settings(self):
+        self.settings_file.write_text('{"hotkey": "f9", "onboarding_done": true}', encoding="utf-8")
+        real_read = Path.read_text
+        failures = [PermissionError("locked"), PermissionError("locked")]
+
+        def flaky(path, *args, **kwargs):
+            if path == self.settings_file and failures:
+                raise failures.pop()
+            return real_read(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", flaky), patch("speak.config.time.sleep") as sleep:
+            settings, problem = config.read_settings()
+
+        self.assertEqual(("f9", True, None), (settings["hotkey"], settings["onboarding_done"], problem))
+        self.assertEqual(2, sleep.call_count)
+
+    def test_a_read_that_keeps_failing_is_reported_and_skips_setup(self):
+        self.settings_file.write_text('{"hotkey": "f9"}', encoding="utf-8")
+
+        with patch.object(Path, "read_text", side_effect=PermissionError("locked")), \
+                patch("speak.config.time.sleep"):
+            settings, problem = config.read_settings()
+
+        self.assertEqual((config.UNREADABLE, True, config.DEFAULTS["hotkey"]),
+                         (problem, settings["onboarding_done"], settings["hotkey"]))
+        self.assertEqual('{"hotkey": "f9"}', self.settings_file.read_text(encoding="utf-8"))
+
+    def test_a_save_that_fails_then_recovers_is_written(self):
+        real_replace = config.os.replace
+        failures = [PermissionError("locked")]
+
+        def flaky(src, dst):
+            if failures:
+                raise failures.pop()
+            real_replace(src, dst)
+
+        with patch("speak.config.os.replace", flaky), patch("speak.config.time.sleep"):
+            config.save_settings({**config.DEFAULTS, "hotkey": "f9"})
+
+        self.assertEqual("f9", config.load_settings()["hotkey"])
+
+    def test_a_save_that_keeps_failing_raises_and_keeps_previous_settings_file(self):
         config.save_settings({**config.DEFAULTS, "hotkey": "ctrl+space"})
 
-        with patch("speak.config.os.replace", side_effect=OSError("disk full")):
+        with patch("speak.config.os.replace", side_effect=OSError("disk full")), \
+                patch("speak.config.time.sleep"):
             with self.assertRaises(OSError):
                 config.save_settings({**config.DEFAULTS, "hotkey": "f9"})
 
